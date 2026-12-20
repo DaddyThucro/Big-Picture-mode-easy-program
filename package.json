@@ -1,7 +1,7 @@
 {
   "name": "boot-videos",
   "productName": "Boot Videos",
-  "version": "1.0.0",
+  "version": "1.0.0" ,
   "description": "Pick your Steam Big Picture startup video — library, previews, fit-to-screen and a browser for steamdeckrepo.com",
   "main": "src/main.js",
   "author": "Boot Videos",

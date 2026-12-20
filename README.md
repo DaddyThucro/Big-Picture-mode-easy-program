@@ -41,12 +41,10 @@ Steam always shows the video in a 16:9 box. On ultrawide screens Steam fills the
 ## Make a new release
 
 1. Bump `"version"` in `package.json` (for example `1.0.1`).
-2. Commit, then push a tag with the same number:
-   ```
-   git tag v1.0.1
-   git push origin main --tags
-   ```
-3. GitHub Actions builds the installer and publishes the release. Installed copies update themselves.
+2. Commit and push to `main`.
+3. GitHub Actions builds the installer and publishes release `v1.0.1`. Installed copies update themselves.
+
+You can also run it by hand: **Actions → Build & release → Run workflow**.
 
 ## Build locally
 

@@ -1,10 +1,13 @@
 name: Build & release
 
-# Push a tag like v1.0.1 → GitHub builds the Windows installer and publishes it.
-# The app's auto-updater picks up the new release automatically.
+# Runs when package.json changes on main (or by hand from the Actions tab).
+# If there's no release for the version in package.json yet, it builds the
+# Windows installer and publishes it as a GitHub release (tag vX.Y.Z).
+# Installed copies of the app update themselves from these releases.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: ["package.json"]
   workflow_dispatch:
 
 permissions:
@@ -15,11 +18,33 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if this version is already released
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "v${{ steps.ver.outputs.version }}" > /dev/null 2>&1; then
+            echo "Release v${{ steps.ver.outputs.version }} already exists — nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@v4
+        if: steps.check.outputs.skip != 'true'
         with:
           node-version: 20
+
       - run: npm install
+        if: steps.check.outputs.skip != 'true'
+
       - name: Build installer and publish release
+        if: steps.check.outputs.skip != 'true'
         run: npx electron-builder --win --x64 --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
