@@ -61,7 +61,7 @@ async function statVideo(full) {
     file: full,
     name: niceName(full),
     ext: path.extname(full).toLowerCase(),
-    url: pathToFileURL(full).href,
+    url: pathToFileURL(full).href + '?v=' + Math.round(st.mtimeMs),
     size: st.size,
     mtime: st.mtimeMs,
   };
@@ -102,6 +102,11 @@ async function getState() {
 
   const downloaded = {};
   for (const [id, f] of Object.entries(config.downloaded || {})) if (fs.existsSync(f)) downloaded[id] = f;
+  for (const v of library) {
+    v.format = (config.formats || {})[path.basename(v.file)] || 'original';
+    const o = path.join(ORIG_DIR(), path.basename(v.file));
+    if (fs.existsSync(o)) v.origUrl = pathToFileURL(o).href;
+  }
   return {
     library, downloads, active, downloaded,
     steamPath, libDir: LIB_DIR, downloadsDir: downloadsDir(),
@@ -141,46 +146,98 @@ async function analyse(input) {
   return { w, h, dur, crop };
 }
 
-// Make a 16:9 VP9 webm with no black bars that fills Steam's startup box.
-async function fitVideo(input, outDir, progress) {
-  const a = await analyse(input);
-  if (!a.w || !a.h) throw new Error('Could not read this video.');
-  let { cw, ch, cx, cy } = a.crop || { cw: a.w, ch: a.h, cx: 0, cy: 0 };
+// ---------- formats ----------
+// Steam always shows the startup video stretched into a 16:9 box.
+//   fill     → remove black bars, crop the edges so it fills 16:9 (nothing squished)
+//   fit      → keep the whole picture, add black bars to make it 16:9
+//   original → the video as it was downloaded (Steam stretches it if it isn't 16:9)
+const ORIG_DIR = () => path.join(LIB_DIR, '.originals');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function encode(input, out, filters, dur, progress) {
+  const tmp = out + '.part.webm';
+  const args = ['-hide_banner', '-y', '-i', input];
+  if (filters.length) args.push('-vf', filters.join(','));
+  args.push('-c:v', 'libvpx-vp9', '-crf', '31', '-b:v', '0', '-deadline', 'good', '-cpu-used', '4', '-row-mt', '1',
+    '-c:a', 'libopus', '-b:a', '128k', '-ac', '2', tmp);
+  await runFfmpeg(args, (s) => {
+    const m = s.match(/time=(\d+):(\d+):([\d.]+)/);
+    if (m && dur) progress(Math.min(1, (+m[1] * 3600 + +m[2] * 60 + +m[3]) / dur));
+  });
+  return tmp;
+}
+
+// Replace a file, retrying while something (like a playing preview) still holds it.
+async function replaceFile(src, dest, move = true) {
+  for (let i = 0; i < 25; i++) {
+    try {
+      if (move) { try { await fsp.unlink(dest); } catch (e) { if (e.code !== 'ENOENT') throw e; } await fsp.rename(src, dest); }
+      else await fsp.copyFile(src, dest);
+      return;
+    } catch (e) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(e.code) || i === 24) throw new Error('The video is in use. Close anything playing it and try again.');
+      await sleep(200);
+    }
+  }
+}
+
+function buildFilters(a, mode) {
   const target = 16 / 9;
   const filters = [];
-  let W, H;
+  let { cw, ch, cx, cy } = (mode === 'fill' && a.crop) || { cw: a.w, ch: a.h, cx: 0, cy: 0 };
   const ratio = cw / ch;
-  if (ratio > target + 0.01) {
-    const nw = even(ch * target);
-    cx = cx + Math.floor((cw - nw) / 4) * 2;
-    cw = nw;
+  let W = cw, H = ch;
+  if (mode === 'fill') {
+    if (ratio > target + 0.01) { const nw = even(ch * target); cx += Math.floor((cw - nw) / 4) * 2; cw = nw; }
+    else if (ratio < target - 0.01) { const nh = even(cw / target); cy += Math.floor((ch - nh) / 4) * 2; ch = nh; }
     filters.push(`crop=${cw}:${ch}:${cx}:${cy}`);
     W = cw; H = ch;
-  } else if (ratio < target - 0.01) {
-    filters.push(`crop=${cw}:${ch}:${cx}:${cy}`);
-    const pw = even(Math.ceil(ch * target));
-    filters.push(`pad=${pw}:${ch}:(ow-iw)/2:0:black`);
-    W = pw; H = ch;
-  } else {
-    filters.push(`crop=${cw}:${ch}:${cx}:${cy}`);
-    W = cw; H = ch;
+  } else if (mode === 'fit') {
+    if (ratio > target + 0.01) { H = even(Math.ceil(cw / target)); W = cw; filters.push(`pad=${W}:${H}:0:(oh-ih)/2:black`); }
+    else if (ratio < target - 0.01) { W = even(Math.ceil(ch * target)); H = ch; filters.push(`pad=${W}:${H}:(ow-iw)/2:0:black`); }
   }
   const H2 = even(Math.min(1440, H));
   const W2 = even(H2 * target);
   filters.push(`scale=${W2}:${H2}:flags=lanczos`, 'setsar=1', 'format=yuv420p');
+  return { filters, size: `${W2}x${H2}` };
+}
 
-  const base = path.basename(input, path.extname(input)).replace(/ \(fit\)$/i, '') + ' (fit)';
-  const out = await uniquePath(outDir, base, '.webm');
-  const tmp = out + '.part.webm';
-  const args = ['-hide_banner', '-y', '-i', input, '-vf', filters.join(','),
-    '-c:v', 'libvpx-vp9', '-crf', '31', '-b:v', '0', '-deadline', 'good', '-cpu-used', '4', '-row-mt', '1',
-    '-c:a', 'libopus', '-b:a', '128k', '-ac', '2', tmp];
-  await runFfmpeg(args, (s) => {
-    const m = s.match(/time=(\d+):(\d+):([\d.]+)/);
-    if (m && a.dur) progress(Math.min(1, (+m[1] * 3600 + +m[2] * 60 + +m[3]) / a.dur));
-  });
+async function isActiveFile(file) {
+  try { return (await fsp.stat(overrideFile())).size === (await fsp.stat(file)).size; } catch { return false; }
+}
+
+async function setFormat(file, mode, progress) {
+  if (!['fill', 'fit', 'original'].includes(mode)) throw new Error('Unknown format');
+  const wasActive = await isActiveFile(file);
+  await fsp.mkdir(ORIG_DIR(), { recursive: true });
+  const orig = path.join(ORIG_DIR(), path.basename(file));
+  if (!fs.existsSync(orig)) await fsp.copyFile(file, orig);   // keep the untouched original once
+
+  let info = { mode };
+  if (mode === 'original') {
+    await replaceFile(orig, file, false);
+  } else {
+    const a = await analyse(orig);
+    if (!a.w || !a.h) throw new Error('Could not read this video.');
+    const { filters, size } = buildFilters(a, mode);
+    const tmp = await encode(orig, file, filters, a.dur, progress);
+    await replaceFile(tmp, file);
+    info = { mode, size, barsRemoved: mode === 'fill' && !!a.crop };
+  }
+  config.formats = { ...(config.formats || {}), [path.basename(file)]: mode };
+  saveConfig();
+  if (wasActive) await replaceFile(file, overrideFile(), false);   // keep Steam's copy in sync
+  return info;
+}
+
+// Turn an mp4/mkv/gif/… into a webm in the library (same shape as the original).
+async function importConvert(input, progress) {
+  const a = await analyse(input);
+  if (!a.w || !a.h) throw new Error('Could not read ' + path.basename(input));
+  const out = await uniquePath(LIB_DIR, path.basename(input, path.extname(input)), '.webm');
+  const tmp = await encode(input, out, ['scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p'], a.dur, progress);
   await fsp.rename(tmp, out);
-  return { out, info: { from: `${a.w}x${a.h}`, to: `${W2}x${H2}`, barsRemoved: !!a.crop } };
+  return out;
 }
 
 // ---------- window ----------
@@ -255,11 +312,13 @@ ipcMain.handle('import-dialog', async () => {
   return { state: await getState(), added, toConvert };
 });
 
-ipcMain.handle('fit', async (_e, file) => {
-  const r = await fitVideo(file, LIB_DIR, (p) => send('progress', p));
-  for (const [id, f] of Object.entries(config.downloaded || {})) if (f === file) config.downloaded[id] = r.out;
-  saveConfig();
-  return { state: await getState(), ...r };
+ipcMain.handle('set-format', async (_e, file, mode) => {
+  const info = await setFormat(file, mode, (p) => send('progress', p));
+  return { state: await getState(), info };
+});
+ipcMain.handle('import-convert', async (_e, file) => {
+  const out = await importConvert(file, (p) => send('progress', p));
+  return { state: await getState(), out };
 });
 
 // ---------- Browse (steamdeckrepo.com) ----------
@@ -324,6 +383,8 @@ ipcMain.handle('open-external', (_e, url) => { if (/^https:\/\/(www\.)?steamdeck
 
 ipcMain.handle('remove', async (_e, file) => {
   await shell.trashItem(file);
+  try { await fsp.unlink(path.join(ORIG_DIR(), path.basename(file))); } catch {}
+  if (config.formats) { delete config.formats[path.basename(file)]; saveConfig(); }
   return getState();
 });
 
@@ -345,6 +406,7 @@ function setupUpdater() {
   autoUpdater.on('update-not-available', () => send('update', { state: 'none' }));
   autoUpdater.on('error', (e) => send('update', { state: 'error', message: String((e && e.message) || e).split('\n')[0] }));
   setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 3000);
+  setInterval(() => { if (!updateReady) autoUpdater.checkForUpdates().catch(() => {}); }, 60 * 60 * 1000); // every hour
 }
 ipcMain.handle('update-check', async () => {
   if (!app.isPackaged || !autoUpdater) return { state: 'dev' };

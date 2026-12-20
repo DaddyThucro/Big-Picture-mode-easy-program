@@ -105,6 +105,29 @@
     </div>
   </div>
 
+  <div class="picker" id="picker">
+    <div class="picker-card">
+      <div class="kicker">Fit to screen</div>
+      <h3>How should it fill Steam's screen?</h3>
+      <p class="picker-sub">The big preview behind shows how it'll look. Your original is kept, so you can always switch back.</p>
+      <div class="formats" id="formats">
+        <button class="fmt" data-mode="fill">
+          <div class="fmt-pic fill"><i></i></div>
+          <b>Fill screen</b><span>No black bars. Trims the edges a little.</span>
+        </button>
+        <button class="fmt" data-mode="fit">
+          <div class="fmt-pic fit"><i></i></div>
+          <b>Show everything</b><span>Whole picture, black bars where needed.</span>
+        </button>
+        <button class="fmt" data-mode="original">
+          <div class="fmt-pic original"><i></i></div>
+          <b>Original</b><span>As downloaded. Steam stretches it if it isn't 16:9.</span>
+        </button>
+      </div>
+      <div class="picker-hints"><span><i class="g a">A</i>Use this</span><span><i class="g b">B</i>Cancel</span></div>
+    </div>
+  </div>
+
   <div class="toasts" id="toasts"></div>
   <script src="app.js"></script>
 </body>

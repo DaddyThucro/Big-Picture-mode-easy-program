@@ -178,6 +178,7 @@ function playHero(key, src) {
 }
 
 function showHero() {
+  if (picker.open) return;
   const it = items[focusIdx];
   const screen = $('screen'), hv = $('heroVideo');
   const chips = [];
@@ -232,14 +233,15 @@ function showHero() {
       chips.push(is169(m) ? '<span class="chip good">16:9 · fills Steam\'s box</span>' : '<span class="chip warn">Not 16:9 · will look squished</span>');
       if (m.dur > 30) chips.push('<span class="chip warn">Long for a startup video</span>');
     }
+    if (it.kind === 'lib') chips.push(`<span class="chip">Format: ${FORMAT_NAMES[it.v.format] || 'Original'}</span>`);
     chips.push(`<span class="chip">${fmtSize(it.v.size)}</span>`);
     if (it.kind === 'dl') {
       desc = 'Found in your Downloads. Add it to your library to use it.';
       btns.push('<button class="btn primary" data-act="primary"><i class="g a">A</i>Add to library</button>', '<button class="btn" data-act="dismiss">Hide</button>');
     } else {
       desc = m && !is169(m)
-        ? 'Steam stretches startup videos to 16:9, so this one will look squished. "Fit to screen" makes a 16:9 copy with no black bars.'
-        : 'The preview shows it the way Steam does. Got black bars at the top and bottom? "Fit to screen" crops them off.';
+        ? 'Steam stretches startup videos to 16:9, so this one will look squished. Press "Fit to screen" to pick how it should fill the screen.'
+        : 'The preview shows it the way Steam does. Black bars or cut-off edges? Press "Fit to screen" to change it.';
       btns.push(isActive(it.v) ? '<button class="btn done" disabled>✓ At startup</button>' : '<button class="btn primary" data-act="primary"><i class="g a">A</i>Set as startup video</button>');
       btns.push('<button class="btn" data-act="fit"><i class="g x">X</i>Fit to screen</button>', '<button class="btn danger" data-act="remove">Remove</button>');
     }
@@ -317,10 +319,7 @@ function primary() {
       const had = libFileFor(it.v);
       let file = had || await downloadPost(it.v);
       const m = meta.get('web:' + it.v.id);
-      if (!had && m && !is169(m)) {          // not 16:9 → make a fitted copy so it isn't squished
-        const r = await runFit(file, it.v.title);
-        file = r.out;
-      }
+      if (!had && m && !is169(m)) await applyFormat(file, it.v.title, 'fill');   // not 16:9 → fill the screen so it isn't squished
       const v = state.library.find((x) => x.file === file);
       if (v && isActive(v)) return;
       state = await api.setActive(file); render(); toast(`"${it.v.title}" will play when Big Picture starts`, 'good');
@@ -334,20 +333,78 @@ function primary() {
 function secondary() {
   const it = items[focusIdx];
   if (!it) return;
-  if (it.kind === 'lib') return guard(() => runFit(it.v.file, it.v.name));
+  if (it.kind === 'lib') return openPicker();
   if (it.kind === 'web' && !libFileFor(it.v)) return guard(async () => { await downloadPost(it.v); render(); toast(`Saved "${it.v.title}" to your library`, 'good'); });
 }
 
-async function runFit(file, name) {
-  showModal('Fitting to screen…', name, 'Checking for black bars…');
+// ---------- format picker ----------
+const FORMAT_NAMES = { fill: 'Fill screen', fit: 'Show everything', original: 'Original' };
+const FORMATS = ['fill', 'fit', 'original'];
+const picker = { open: false, idx: 0, item: null };
+
+function releaseFile(file) {
+  // stop every <video> using this file so Windows lets us replace it
+  const hv = $('heroVideo');
+  if (heroKey === file) { hv.pause(); hv.removeAttribute('src'); hv.load(); heroKey = null; }
+  items.forEach((it) => { if (it.v && it.v.file === file) { const v = it.el.querySelector('video'); if (v) { v.removeAttribute('src'); v.load(); } } });
+}
+
+function pickerPreview() {
+  const scr = $('screen');
+  scr.classList.remove('pv-fill', 'pv-fit', 'pv-original');
+  scr.classList.add('pv-' + FORMATS[picker.idx]);
+  document.querySelectorAll('.fmt').forEach((b, i) => b.classList.toggle('focus', i === picker.idx));
+}
+
+function openPicker() {
+  const it = items[focusIdx];
+  if (!it || it.kind !== 'lib' || busy) return;
+  picker.open = true; picker.item = it;
+  picker.idx = Math.max(0, FORMATS.indexOf(it.v.format === 'original' ? 'fill' : it.v.format));
+  document.querySelectorAll('.fmt').forEach((b) => {
+    b.querySelector('.cur')?.remove();
+    if (b.dataset.mode === (it.v.format || 'original')) b.insertAdjacentHTML('afterbegin', '<span class="cur">● Now</span>');
+  });
+  // preview the untouched original, so every choice shows what it would really do
+  const src = it.v.origUrl || it.v.url;
+  heroKey = 'picker'; const hv = $('heroVideo'); hv.src = src; hv.muted = muted; hv.play().catch(() => {});
+  $('picker').classList.add('show');
+  pickerPreview();
+}
+
+function closePicker() {
+  picker.open = false;
+  $('picker').classList.remove('show');
+  $('screen').classList.remove('pv-fill', 'pv-fit', 'pv-original');
+  heroKey = null; showHero();
+}
+
+function applyPicker() {
+  const it = picker.item, mode = FORMATS[picker.idx];
+  closePicker();
+  if (!it) return;
+  if (mode === (it.v.format || 'original')) return toast(`Already using "${FORMAT_NAMES[mode]}"`);
+  guard(() => applyFormat(it.v.file, it.v.name, mode));
+}
+
+async function applyFormat(file, name, mode) {
+  releaseFile(file);
+  showModal(mode === 'original' ? 'Restoring original…' : `Making it "${FORMAT_NAMES[mode]}"…`, name, mode === 'original' ? '' : 'Checking the video…');
   try {
-    const r = await api.fit(file);
+    const r = await api.setFormat(file, mode);
+    meta.delete(file);
     state = r.state;
-    if (mode === 'library') render(r.out); else render();
-    toast(`Made a 16:9 copy (${r.info.to}${r.info.barsRemoved ? ', black bars removed' : ''})`, 'good');
+    render(file);
+    toast(mode === 'original' ? 'Back to the original video' : `Done — "${FORMAT_NAMES[mode]}"${r.info.barsRemoved ? ', black bars removed' : ''}`, 'good');
     return r;
   } finally { hideModal(); }
 }
+
+document.querySelectorAll('.fmt').forEach((b, i) => {
+  b.addEventListener('mouseenter', () => { picker.idx = i; pickerPreview(); });
+  b.addEventListener('click', () => { picker.idx = i; pickerPreview(); applyPicker(); });
+});
+$('picker').addEventListener('click', (e) => { if (e.target === $('picker')) closePicker(); });
 
 function remove() {
   const it = items[focusIdx];
@@ -369,7 +426,11 @@ function importVideos() {
     if (mode !== 'library') { mode = 'library'; }
     render(r.added[0]);
     if (r.added.length) toast(`Added ${r.added.length} video${r.added.length > 1 ? 's' : ''}`, 'good');
-    for (const f of r.toConvert) await runFit(f, f.split(/[\\/]/).pop());
+    for (const f of r.toConvert) {
+      const name = f.split(/[\\/]/).pop();
+      showModal('Converting…', name, 'Starting…');
+      try { const c = await api.importConvert(f); state = c.state; render(c.out); toast(`Added "${name}" — press X to fit it to the screen`, 'good'); } finally { hideModal(); }
+    }
   });
 }
 
@@ -406,6 +467,13 @@ function move(dir) {
 document.addEventListener('keydown', (e) => {
   if ($('modal').classList.contains('show')) return;
   const k = e.key;
+  if (picker.open) {
+    if (k === 'ArrowLeft' || k === 'ArrowUp') { picker.idx = (picker.idx + 2) % 3; pickerPreview(); }
+    else if (k === 'ArrowRight' || k === 'ArrowDown') { picker.idx = (picker.idx + 1) % 3; pickerPreview(); }
+    else if (k === 'Enter' || k === ' ') applyPicker();
+    else if (k === 'Escape' || k === 'Backspace') closePicker();
+    e.preventDefault(); return;
+  }
   if (e.target === $('q')) {
     if (k === 'Escape') { if ($('q').value) { $('q').value = ''; onSearch(); } else $('q').blur(); e.preventDefault(); }
     else if (k === 'Enter' || k === 'ArrowDown') { $('q').blur(); setFocus(0); e.preventDefault(); }
@@ -459,12 +527,12 @@ function pollPads() {
     if (!p) continue;
     const b = (i) => p.buttons[i] && p.buttons[i].pressed;
     const press = (i, fn) => { const k = p.index + ':' + i; if (b(i) && !held[k]) { held[k] = true; if (!blocked) fn(); } else if (!b(i)) held[k] = false; };
-    press(0, () => { if (document.activeElement === $('q')) { $('q').blur(); setFocus(0); } else primary(); });
-    press(1, () => { if (document.activeElement === $('q')) $('q').blur(); else api.quit(); });
-    press(2, secondary);
+    press(0, () => { if (picker.open) applyPicker(); else if (document.activeElement === $('q')) { $('q').blur(); setFocus(0); } else primary(); });
+    press(1, () => { if (picker.open) closePicker(); else if (document.activeElement === $('q')) $('q').blur(); else api.quit(); });
+    press(2, () => { if (!picker.open) secondary(); });
     press(3, () => setMuted(!muted));
-    press(4, () => switchMode('library'));   // LB
-    press(5, () => switchMode('browse'));    // RB
+    press(4, () => { if (!picker.open) switchMode('library'); });   // LB
+    press(5, () => { if (!picker.open) switchMode('browse'); });    // RB
     press(8, () => api.toggleFullscreen());  // View
     press(9, () => { if (mode === 'browse') $('q').focus(); else importVideos(); }); // Menu
     const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
@@ -473,9 +541,10 @@ function pollPads() {
     else if (b(12) || ay < -0.55) dir = 'up';
     else if (b(13) || ay > 0.55) dir = 'down';
   }
+  const nav = (d) => { if (picker.open) { picker.idx = (picker.idx + (d === 'left' || d === 'up' ? 2 : 1)) % 3; pickerPreview(); } else move(d); };
   if (dir && !blocked && document.activeElement !== $('q')) {
-    if (dir !== pollPads.lastDir) { move(dir); lastMove = now; moveDelay = 380; }
-    else if (now - lastMove > moveDelay) { move(dir); lastMove = now; moveDelay = 140; }
+    if (dir !== pollPads.lastDir) { nav(dir); lastMove = now; moveDelay = 380; }
+    else if (now - lastMove > moveDelay) { nav(dir); lastMove = now; moveDelay = 140; }
   }
   pollPads.lastDir = dir;
   requestAnimationFrame(pollPads);

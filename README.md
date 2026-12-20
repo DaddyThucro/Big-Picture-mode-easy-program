@@ -8,10 +8,11 @@ Pick the video that plays when **Steam Big Picture** starts. Controller friendly
 
 - **Library**: all your boot videos with live previews. Press **A** to make one play at startup.
 - **Browse**: search thousands of fan-made boot videos from [steamdeckrepo.com](https://steamdeckrepo.com). Download and use one in a single press.
-- **Fit to screen**: removes black bars and makes any video 16:9, so Steam doesn't squish it. It also converts mp4, mkv and gif files.
+- **Fit to screen**: pick how a video fills Steam's 16:9 screen, with a live preview: *Fill screen* (no bars), *Show everything* (bars where needed) or *Original*. Your original is kept, so you can switch back any time.
+- **Import anything**: mp4, mkv, mov and gif files are converted to webm.
 - **New in Downloads**: spots `.webm` files you just downloaded.
 - **Steam default**: one press goes back to Steam's own startup video.
-- **Auto-updates** from this repo's Releases.
+- **Auto-updates** from this repo's Releases. It checks at start and every hour.
 
 ## Install
 
@@ -26,7 +27,7 @@ Your videos are kept in `Documents\Boot Videos\Library`, so they stay when you u
 | Controller | Keyboard | Does |
 |---|---|---|
 | A | Enter | Set as startup / download & use |
-| X | F | Fit to screen / just download |
+| X | F | Fit to screen (pick format) / just download |
 | Y | M | Preview sound on/off |
 | LB / RB | Tab | Library / Browse |
 | Menu | / | Search (Browse) |
