@@ -5,6 +5,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const { execFile, spawn } = require('child_process');
 const { pathToFileURL } = require('url');
+const steam = require('./steam');
 
 let autoUpdater = null;
 try { ({ autoUpdater } = require('electron-updater')); } catch {}
@@ -103,11 +104,14 @@ async function getState() {
   const downloaded = {};
   for (const [id, f] of Object.entries(config.downloaded || {})) if (fs.existsSync(f)) downloaded[id] = f;
   for (const v of library) {
-    v.format = (config.formats || {})[path.basename(v.file)] || 'original';
+    const ed = editsFor(v.file);
+    v.format = ed.format; v.trim = { start: ed.start || 0, end: ed.end };
     const o = path.join(ORIG_DIR(), path.basename(v.file));
     if (fs.existsSync(o)) v.origUrl = pathToFileURL(o).href;
   }
   return {
+    shuffle: !!config.shuffle,
+    inSteam: app.isPackaged ? await steam.isInSteam(steamPath, process.execPath) : false,
     library, downloads, active, downloaded,
     steamPath, libDir: LIB_DIR, downloadsDir: downloadsDir(),
     muted: config.muted !== false,
@@ -143,7 +147,7 @@ async function analyse(input) {
     if (cw >= w - 8 && ch < h * 0.96 && ch > h * 0.4) crop = { cw: w, ch: even(ch - 1), cx: 0, cy: cy + 1 };
     else if (ch >= h - 8 && cw < w * 0.96 && cw > w * 0.4) crop = { cw: even(cw - 1), ch: h, cx: cx + 1, cy: 0 };
   }
-  return { w, h, dur, crop };
+  return { w, h, dur, crop, audio: /Stream #.*Audio:/.test(err) };
 }
 
 // ---------- formats ----------
@@ -154,10 +158,14 @@ async function analyse(input) {
 const ORIG_DIR = () => path.join(LIB_DIR, '.originals');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function encode(input, out, filters, dur, progress) {
+async function encode(input, out, filters, dur, progress, opts = {}) {
   const tmp = out + '.part.webm';
-  const args = ['-hide_banner', '-y', '-i', input];
+  const args = ['-hide_banner', '-y'];
+  if (opts.start) args.push('-ss', opts.start.toFixed(3));
+  if (opts.length) args.push('-t', opts.length.toFixed(3));
+  args.push('-i', input);
   if (filters.length) args.push('-vf', filters.join(','));
+  if (opts.afilters && opts.afilters.length) args.push('-af', opts.afilters.join(','));
   args.push('-c:v', 'libvpx-vp9', '-crf', '31', '-b:v', '0', '-deadline', 'good', '-cpu-used', '4', '-row-mt', '1',
     '-c:a', 'libopus', '-b:a', '128k', '-ac', '2', tmp);
   await runFfmpeg(args, (s) => {
@@ -206,25 +214,42 @@ async function isActiveFile(file) {
   try { return (await fsp.stat(overrideFile())).size === (await fsp.stat(file)).size; } catch { return false; }
 }
 
-async function setFormat(file, mode, progress) {
-  if (!['fill', 'fit', 'original'].includes(mode)) throw new Error('Unknown format');
+// Every edit is made from the untouched original: { format, start, end }.
+function editsFor(file) {
+  const k = path.basename(file);
+  const old = (config.formats || {})[k];
+  return { format: old || 'original', start: 0, end: null, ...((config.edits || {})[k] || {}) };
+}
+
+async function applyEdits(file, change, progress) {
+  const e = { ...editsFor(file), ...change };
+  if (!['fill', 'fit', 'original'].includes(e.format)) throw new Error('Unknown format');
   const wasActive = await isActiveFile(file);
   await fsp.mkdir(ORIG_DIR(), { recursive: true });
   const orig = path.join(ORIG_DIR(), path.basename(file));
   if (!fs.existsSync(orig)) await fsp.copyFile(file, orig);   // keep the untouched original once
 
-  let info = { mode };
-  if (mode === 'original') {
+  const a = await analyse(orig);
+  if (!a.w || !a.h) throw new Error('Could not read this video.');
+  e.start = Math.max(0, Math.min(+e.start || 0, Math.max(0, a.dur - 0.5)));
+  e.end = e.end == null || e.end >= a.dur - 0.05 ? null : Math.max(e.start + 0.5, +e.end);
+  const trimmed = e.start > 0.01 || e.end != null;
+  let info = { ...e };
+
+  if (e.format === 'original' && !trimmed) {
     await replaceFile(orig, file, false);
   } else {
-    const a = await analyse(orig);
-    if (!a.w || !a.h) throw new Error('Could not read this video.');
-    const { filters, size } = buildFilters(a, mode);
-    const tmp = await encode(orig, file, filters, a.dur, progress);
+    let filters, size;
+    if (e.format === 'original') { filters = ['scale=trunc(iw/2)*2:trunc(ih/2)*2', 'format=yuv420p']; size = `${a.w}x${a.h}`; }
+    else ({ filters, size } = buildFilters(a, e.format));
+    const length = (e.end != null ? e.end : a.dur) - e.start;
+    const afilters = trimmed && a.audio && length > 0.6 ? [`afade=t=out:st=${(length - 0.3).toFixed(3)}:d=0.3`] : [];
+    const tmp = await encode(orig, file, filters, length, progress, { start: e.start, length: e.end != null ? length : 0, afilters });
     await replaceFile(tmp, file);
-    info = { mode, size, barsRemoved: mode === 'fill' && !!a.crop };
+    info = { ...e, size, barsRemoved: e.format === 'fill' && !!a.crop };
   }
-  config.formats = { ...(config.formats || {}), [path.basename(file)]: mode };
+  config.edits = { ...(config.edits || {}), [path.basename(file)]: { format: e.format, start: e.start, end: e.end } };
+  if (config.formats) delete config.formats[path.basename(file)];
   saveConfig();
   if (wasActive) await replaceFile(file, overrideFile(), false);   // keep Steam's copy in sync
   return info;
@@ -239,6 +264,94 @@ async function importConvert(input, progress) {
   await fsp.rename(tmp, out);
   return out;
 }
+
+// ---------- shuffle ----------
+// A small background helper ("--shuffle-daemon") starts with Windows. Each time Big Picture
+// opens, it waits for the startup video to play, then swaps in a new random one for next time.
+const RUN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const RUN_NAME = 'Boot Videos Shuffle';
+const PID_FILE = () => path.join(app.getPath('userData'), 'shuffle.pid');
+const run = (cmd, args) => new Promise((r) => execFile(cmd, args, { windowsHide: true }, (err, out) => r(err ? null : String(out))));
+
+function daemonArgs() { return app.isPackaged ? ['--shuffle-daemon'] : [app.getAppPath(), '--shuffle-daemon']; }
+function daemonAlive() {
+  try { const pid = +fs.readFileSync(PID_FILE(), 'utf8'); if (pid && pid !== process.pid) { process.kill(pid, 0); return pid; } } catch {}
+  return 0;
+}
+function startDaemon() {
+  if (daemonAlive()) return;
+  spawn(process.execPath, daemonArgs(), { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
+async function pickRandom() {
+  const lib = (await listVideos(LIB_DIR, ['.webm']));
+  if (!lib.length) return null;
+  let curSize = -1;
+  try { curSize = (await fsp.stat(overrideFile())).size; } catch {}
+  const pool = lib.length > 1 ? lib.filter((v) => v.size !== curSize) : lib;
+  const v = pool[Math.floor(Math.random() * pool.length)];
+  await fsp.mkdir(overrideDir(), { recursive: true });
+  await replaceFile(v.file, overrideFile(), false);
+  config.shuffleCurrent = v.file; saveConfig();
+  return v.file;
+}
+
+async function setShuffle(on) {
+  if (!!config.shuffle === !!on) return;
+  config.shuffle = !!on; saveConfig();
+  if (process.platform !== 'win32') return;
+  if (on) {
+    const cmd = `"${process.execPath}" ${daemonArgs().map((a) => `"${a}"`).join(' ')}`;
+    await run('reg', ['add', RUN_KEY, '/v', RUN_NAME, '/t', 'REG_SZ', '/d', cmd, '/f']);
+    await pickRandom();
+    startDaemon();
+  } else {
+    await run('reg', ['delete', RUN_KEY, '/v', RUN_NAME, '/f']);
+    // the helper notices shuffle is off and closes itself
+  }
+}
+
+async function runDaemon() {
+  if (daemonAlive()) return app.quit();
+  fs.mkdirSync(path.dirname(PID_FILE()), { recursive: true });
+  fs.writeFileSync(PID_FILE(), String(process.pid));
+  loadConfig();
+  steamPath = await findSteam();
+  if (!config.shuffle) return app.quit();
+  // a fresh pick each time Windows starts, unless Big Picture is already open
+  if (!(await steam.bigPictureOpen())) await pickRandom().catch(() => {});
+  let wasOpen = await steam.bigPictureOpen();
+  const tick = async () => {
+    loadConfig();
+    if (!config.shuffle) { try { fs.unlinkSync(PID_FILE()); } catch {} return app.quit(); }
+    const open = await steam.bigPictureOpen();
+    if (open && !wasOpen) setTimeout(() => { loadConfig(); if (config.shuffle) pickRandom().catch(() => {}); }, 30000);
+    wasOpen = open;
+    setTimeout(tick, 5000);
+  };
+  setTimeout(tick, 5000);
+}
+
+ipcMain.handle('set-shuffle', async (_e, on) => { await setShuffle(on); return getState(); });
+ipcMain.handle('shuffle-now', async () => { await pickRandom(); return getState(); });
+
+// ---------- Add to Steam ----------
+ipcMain.handle('add-to-steam', async () => {
+  if (!app.isPackaged) throw new Error('Only works in the installed app.');
+  const running = await steam.isRunning('steam.exe');
+  if (running) {
+    const r = await dialog.showMessageBox(win, {
+      type: 'question', buttons: ['Close Steam and add', 'Cancel'], defaultId: 0, cancelId: 1,
+      title: 'Add to Steam', message: 'Steam needs to close for a moment.',
+      detail: 'Boot Videos will close Steam, add itself to your library with artwork, and start Steam again.',
+    });
+    if (r.response !== 0) return { state: await getState(), cancelled: true };
+    await steam.closeSteam(steamPath);
+  }
+  await steam.addToSteam({ steamPath, exe: process.execPath, artDir: path.join(process.resourcesPath, 'art') });
+  steam.startSteam(steamPath);
+  return { state: await getState(), added: true };
+});
 
 // ---------- window ----------
 function createWindow() {
@@ -271,13 +384,13 @@ ipcMain.handle('set-active', async (_e, file) => {
   await fsp.copyFile(file, tmp);
   try { await fsp.unlink(dest); } catch {}
   await fsp.rename(tmp, dest);
-  config.active = file; saveConfig();
+  config.active = file; await setShuffle(false); saveConfig();
   return getState();
 });
 
 ipcMain.handle('set-default', async () => {
   try { await fsp.unlink(overrideFile()); } catch {}
-  config.active = null; saveConfig();
+  config.active = null; await setShuffle(false); saveConfig();
   return getState();
 });
 
@@ -312,8 +425,8 @@ ipcMain.handle('import-dialog', async () => {
   return { state: await getState(), added, toConvert };
 });
 
-ipcMain.handle('set-format', async (_e, file, mode) => {
-  const info = await setFormat(file, mode, (p) => send('progress', p));
+ipcMain.handle('set-edit', async (_e, file, change) => {
+  const info = await applyEdits(file, change, (p) => send('progress', p));
   return { state: await getState(), info };
 });
 ipcMain.handle('import-convert', async (_e, file) => {
@@ -384,7 +497,9 @@ ipcMain.handle('open-external', (_e, url) => { if (/^https:\/\/(www\.)?steamdeck
 ipcMain.handle('remove', async (_e, file) => {
   await shell.trashItem(file);
   try { await fsp.unlink(path.join(ORIG_DIR(), path.basename(file))); } catch {}
-  if (config.formats) { delete config.formats[path.basename(file)]; saveConfig(); }
+  if (config.formats) delete config.formats[path.basename(file)];
+  if (config.edits) delete config.edits[path.basename(file)];
+  saveConfig();
   return getState();
 });
 
@@ -414,10 +529,14 @@ ipcMain.handle('update-check', async () => {
 });
 ipcMain.handle('update-install', () => { if (updateReady) autoUpdater.quitAndInstall(false, true); });
 
+const IS_DAEMON = process.argv.includes('--shuffle-daemon');
+
 app.whenReady().then(async () => {
+  if (IS_DAEMON) return runDaemon();
   loadConfig();
   steamPath = await findSteam();
   createWindow();
   setupUpdater();
+  if (config.shuffle) startDaemon();
 });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { if (!IS_DAEMON) app.quit(); });

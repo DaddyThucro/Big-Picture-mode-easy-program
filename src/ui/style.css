@@ -218,3 +218,27 @@ main { position: relative; z-index: 1; height: calc(100% - 76px - 54px); display
 }
 .card-sub.stats { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
 .card-sub.stats span { margin-right: 10px; }
+
+/* edit panel: 4 options */
+.formats { grid-template-columns: repeat(4, 1fr); }
+.fmt-pic.trim i { inset: 0; }
+.fmt-pic.trim em { position: absolute; top: 0; bottom: 0; left: 22%; right: 30%; border: 2px solid #fff; border-radius: 4px; box-shadow: 0 0 0 999px rgba(0,0,0,.55); }
+
+/* trimmer */
+.tl { position: relative; height: 56px; margin: 18px 14px 6px; border-radius: 12px; background: rgba(255,255,255,.06); border: 1px solid var(--line); cursor: pointer; touch-action: none; }
+.tl-range { position: absolute; top: 0; bottom: 0; background: linear-gradient(135deg, rgba(90,169,255,.35), rgba(139,109,255,.35)); border-top: 2px solid #5aa9ff; border-bottom: 2px solid #8b6dff; }
+.tl-play { position: absolute; top: -4px; bottom: -4px; width: 2px; background: #fff; box-shadow: 0 0 8px #fff; pointer-events: none; }
+.tl-h { position: absolute; top: -8px; bottom: -8px; width: 18px; margin-left: -9px; border-radius: 8px; background: #fff; box-shadow: 0 4px 14px rgba(0,0,0,.5); cursor: ew-resize; }
+.tl-h.on { background: var(--accent); box-shadow: 0 0 0 3px #fff, 0 0 16px rgba(90,169,255,.8); }
+.tl-h span { position: absolute; top: -26px; left: 50%; transform: translateX(-50%); font-size: 12.5px; font-weight: 700; white-space: nowrap; color: #e6ecf8; }
+.tl-info { display: flex; justify-content: space-between; margin: 10px 14px 0; font-size: 13.5px; color: var(--muted); }
+.tl-info b { color: var(--text); }
+
+/* shuffle card */
+.shuffle-thumb { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 35%, #3a2670, #120c24 75%); }
+.shuffle-thumb .steam-tile { background: linear-gradient(135deg, #5aa9ff, #8b6dff); }
+.shuffle-thumb .steam-tile svg { fill: #fff; margin-left: 0; }
+.tool.in-steam { color: var(--good); }
+
+.picker-card { width: min(1240px, 94vw); }
+.formats .fmt { grid-template-columns: 76px 1fr; }

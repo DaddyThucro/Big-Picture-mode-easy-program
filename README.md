@@ -29,7 +29,10 @@
 |---|---|
 | 🎬 **Library** | All your boot videos with live previews. Press **A** and it plays the next time Big Picture opens. |
 | 🔎 **Browse** | Search thousands of fan-made boot videos from [steamdeckrepo.com](https://steamdeckrepo.com). Download and use one with a single press. |
+| 🔀 **Shuffle** | A different video from your library every time Big Picture opens. |
 | 📐 **Fit to screen** | Steam squishes videos that aren't 16:9. Pick *Fill screen*, *Show everything* or *Original*, with a live preview. Your original is always kept. |
+| ✂️ **Trim** | Keep only the best part. Drag the start and end handles, and the preview loops your pick. |
+| 🟢 **Add to Steam** | One click adds Boot Videos to your Steam library, with artwork. |
 | 🎮 **Controller friendly** | Made for the couch. Works with Xbox and PlayStation controllers, and with keyboard and mouse. |
 | 📥 **Import anything** | Add your own mp4, mkv, mov or gif files. They're converted for you. |
 | 🔄 **Auto-updates** | New versions download by themselves. Click **Restart** when it says so. |
@@ -49,13 +52,7 @@
 
 ### 🎮 Add it to Steam (optional, recommended)
 
-Then you can open it from Big Picture with your controller:
-
-1. In Steam, open **Games**, then **Add a Non-Steam Game to My Library…**
-2. Tick **Boot Videos** and click **Add Selected Programs**.
-3. *(Optional)* Right-click it, open **Properties**, and add `--fullscreen` to **Launch options**.
-
-Want nice artwork in your library? The pictures are in the install folder under `resources\art`. Right-click the game, pick **Manage → Set custom artwork**, and choose them.
+Click **Add to Steam** at the top of the app. Boot Videos closes Steam for a moment, adds itself to your library with artwork, and starts Steam again. Then you can open it from Big Picture with your controller.
 
 ---
 
@@ -67,26 +64,31 @@ Want nice artwork in your library? The pictures are in the install folder under 
 
 To go back to Steam's own video, pick **Steam default** at the start of your library.
 
-### Fit to screen
+### Shuffle
+
+Pick the **Shuffle** card and press **A**. Each time Big Picture opens, you get a different video from your library. A tiny helper starts with Windows and picks the next one right after Big Picture starts. Picking a normal video turns shuffle off again.
+
+### Edit: fit to screen and trim
 
 <p align="center">
   <img src="docs/fit-picker.gif" alt="Picking a format with live preview" width="80%">
 </p>
 
-Steam always shows the startup video in a **16:9 box**. A Steam Deck video (16:10) or one with black bars won't fill it. Press **X** on a video and pick:
+Steam always shows the startup video in a **16:9 box**. A Steam Deck video (16:10) or one with black bars won't fill it. Press **X** (Edit) on a video and pick:
 
 - **Fill screen**: no black bars. It trims the edges a little.
 - **Show everything**: the whole picture, with black bars where needed.
 - **Original**: the video exactly as you got it.
+- **Trim ✂**: keep only part of the video. Move the handles with the stick (switch handle with up/down or LB/RB), or drag them with the mouse.
 
-The big preview shows each option live before you choose.
+The big preview shows each option live before you choose. Format and trim work together, and your original is always kept.
 
 ### Controls
 
 | Controller | Keyboard | Does |
 |:---:|:---:|---|
 | **A** | Enter | Set as startup / download & use |
-| **X** | F | Fit to screen / just download |
+| **X** | F | Edit (fit / trim) / just download |
 | **Y** | M | Preview sound on or off |
 | **LB / RB** | Tab | Switch between Library and Browse |
 | **Menu** | / | Search (in Browse) |

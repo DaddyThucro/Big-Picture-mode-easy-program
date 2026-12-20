@@ -37,10 +37,15 @@ const libItemFor = (post) => { const f = libFileFor(post); return f && state.lib
 // ---------- cards ----------
 function cardHTML(kind, v) {
   if (kind === 'default') {
-    const live = !state.active.exists;
+    const live = !state.active.exists && !state.shuffle;
     return `<div class="thumb"><div class="default-thumb"><div class="steam-tile"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg></div></div>
       ${live ? '<span class="badge live">At startup</span>' : ''}</div>
       <div class="card-body"><div class="card-title">Steam default</div><div class="card-sub">No custom video</div></div>`;
+  }
+  if (kind === 'shuffle') {
+    return `<div class="thumb"><div class="shuffle-thumb"><div class="steam-tile"><svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4V8h-2.6l-3 4 3 4H17v-3l4 4-4 4v-3h-3.6l-3.4-4.5L6.6 18H3v-2h2.6l3-4-3-4H3V6h3.6L10 10.5 13.4 6H17z"/></svg></div></div>
+      ${state.shuffle ? '<span class="badge live">On</span>' : ''}</div>
+      <div class="card-body"><div class="card-title">Shuffle</div><div class="card-sub">${state.shuffle ? 'A new video every time' : 'Random video every time'}</div></div>`;
   }
   if (kind === 'web') {
     const have = libItemFor(v);
@@ -99,6 +104,7 @@ function render(keepKey) {
 
   if (mode === 'library') {
     makeCard($('libGrid'), 'default');
+    makeCard($('libGrid'), 'shuffle');
     state.library.forEach((v) => makeCard($('libGrid'), 'lib', v));
     state.downloads.forEach((v) => makeCard($('dlGrid'), 'dl', v));
     $('libCount').textContent = `${state.library.length} video${state.library.length === 1 ? '' : 's'}`;
@@ -109,7 +115,9 @@ function render(keepKey) {
   }
 
   const activeV = state.library.find(isActive);
-  $('nowName').textContent = !state.active.exists ? 'Steam default' : activeV ? activeV.name : 'A custom video (not in library)';
+  $('nowName').textContent = state.shuffle ? `Shuffle${activeV ? ' · ' + activeV.name : ''}` : !state.active.exists ? 'Steam default' : activeV ? activeV.name : 'A custom video (not in library)';
+  $('steamLabel').textContent = state.inSteam ? 'In Steam ✓' : 'Add to Steam';
+  $('btnSteam').classList.toggle('in-steam', !!state.inSteam);
 
   let i = items.findIndex((it) => keyOf(it) === prev);
   if (i < 0 && mode === 'library') i = Math.max(0, items.findIndex((it) => it.v && isActive(it.v)));
@@ -178,7 +186,7 @@ function playHero(key, src) {
 }
 
 function showHero() {
-  if (picker.open) return;
+  if (picker.open || trim.open) return;
   const it = items[focusIdx];
   const screen = $('screen'), hv = $('heroVideo');
   const chips = [];
@@ -198,6 +206,19 @@ function showHero() {
     desc = 'Removes your custom video, so Big Picture plays Steam\'s own startup movie — or the one picked under Settings → Customization.';
     if (!state.active.exists) chips.push('<span class="chip live">At startup</span>');
     btns.push(!state.active.exists ? '<button class="btn done" disabled>✓ In use</button>' : '<button class="btn primary" data-act="primary"><i class="g a">A</i>Use Steam default</button>');
+  } else if (it.kind === 'shuffle') {
+    screen.classList.add('empty');
+    hv.pause(); hv.removeAttribute('src'); hv.load(); heroKey = null;
+    kicker = 'Mix it up'; title = 'Shuffle';
+    const n = state.library.length;
+    const cur = state.library.find(isActive);
+    desc = 'Plays a different video from your library each time Big Picture opens. A tiny helper starts with Windows and picks the next one right after each start.';
+    if (state.shuffle) chips.push('<span class="chip live">On</span>');
+    chips.push(`<span class="chip">${n} video${n === 1 ? '' : 's'} in the mix</span>`);
+    if (state.shuffle && cur) chips.push(`<span class="chip">Next up: ${esc(cur.name)}</span>`);
+    if (state.shuffle) btns.push('<button class="btn primary" data-act="shufflenow"><i class="g a">A</i>Pick another now</button>', '<button class="btn" data-act="shuffleoff">Turn off</button>');
+    else btns.push(`<button class="btn primary" data-act="primary"${n < 2 ? ' disabled' : ''}><i class="g a">A</i>Turn on shuffle</button>`);
+    if (n < 2) desc += ' Add at least 2 videos to your library first.';
   } else if (it.kind === 'web') {
     const p = it.v;
     screen.classList.remove('empty');
@@ -234,16 +255,17 @@ function showHero() {
       if (m.dur > 30) chips.push('<span class="chip warn">Long for a startup video</span>');
     }
     if (it.kind === 'lib') chips.push(`<span class="chip">Format: ${FORMAT_NAMES[it.v.format] || 'Original'}</span>`);
+    if (it.kind === 'lib' && it.v.trim && (it.v.trim.start > 0.01 || it.v.trim.end != null)) chips.push(`<span class="chip">✂ Trimmed ${it.v.trim.start.toFixed(1)}s – ${it.v.trim.end != null ? it.v.trim.end.toFixed(1) + 's' : 'end'}</span>`);
     chips.push(`<span class="chip">${fmtSize(it.v.size)}</span>`);
     if (it.kind === 'dl') {
       desc = 'Found in your Downloads. Add it to your library to use it.';
       btns.push('<button class="btn primary" data-act="primary"><i class="g a">A</i>Add to library</button>', '<button class="btn" data-act="dismiss">Hide</button>');
     } else {
       desc = m && !is169(m)
-        ? 'Steam stretches startup videos to 16:9, so this one will look squished. Press "Fit to screen" to pick how it should fill the screen.'
-        : 'The preview shows it the way Steam does. Black bars or cut-off edges? Press "Fit to screen" to change it.';
+        ? 'Steam stretches startup videos to 16:9, so this one will look squished. Press "Edit" to pick how it should fill the screen.'
+        : 'The preview shows it the way Steam does. Black bars, wrong shape or too long? Press "Edit" to fit or trim it.';
       btns.push(isActive(it.v) ? '<button class="btn done" disabled>✓ At startup</button>' : '<button class="btn primary" data-act="primary"><i class="g a">A</i>Set as startup video</button>');
-      btns.push('<button class="btn" data-act="fit"><i class="g x">X</i>Fit to screen</button>', '<button class="btn danger" data-act="remove">Remove</button>');
+      btns.push('<button class="btn" data-act="fit"><i class="g x">X</i>Edit</button>', '<button class="btn danger" data-act="remove">Remove</button>');
     }
   }
   $('kicker').textContent = kicker;
@@ -254,12 +276,13 @@ function showHero() {
   $('actions').querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => {
     const a = b.dataset.act;
     if (a === 'primary') primary(); else if (a === 'fit' || a === 'save') secondary(); else if (a === 'remove') remove(); else if (a === 'dismiss') dismiss();
+    else if (a === 'shufflenow') primary(); else if (a === 'shuffleoff') guard(async () => { state = await api.setShuffle(false); render(); toast('Shuffle is off — the current video stays'); });
     else if (a === 'page') api.openExternal(it.v.url);
   }));
 
   const webHave = it.kind === 'web' && libItemFor(it.v);
-  $('hintA').textContent = it.kind === 'dl' ? 'Add to library' : it.kind === 'default' ? 'Use Steam default' : it.kind === 'web' && !webHave ? 'Download & use' : 'Set as startup';
-  $('hintX').textContent = it.kind === 'web' ? 'Just download' : 'Fit to screen';
+  $('hintA').textContent = it.kind === 'dl' ? 'Add to library' : it.kind === 'default' ? 'Use Steam default' : it.kind === 'shuffle' ? (state.shuffle ? 'Pick another' : 'Turn on shuffle') : it.kind === 'web' && !webHave ? 'Download & use' : 'Set as startup';
+  $('hintX').textContent = it.kind === 'web' ? 'Just download' : 'Edit (fit / trim)';
   $('hintXWrap').style.display = it.kind === 'lib' || (it.kind === 'web' && !webHave) ? '' : 'none';
 }
 
@@ -310,8 +333,14 @@ function primary() {
   const it = items[focusIdx];
   if (!it) return;
   guard(async () => {
+    if (it.kind === 'shuffle') {
+      if (state.library.length < 2) return toast('Add at least 2 videos to your library first');
+      if (!state.shuffle) { state = await api.setShuffle(true); render(); toast('Shuffle is on — a different video each time Big Picture opens', 'good'); }
+      else { state = await api.shuffleNow(); render(); const c = state.library.find(isActive); toast(`Next up: ${c ? c.name : 'a new video'}`, 'good'); }
+      return;
+    }
     if (it.kind === 'default') {
-      if (!state.active.exists) return;
+      if (!state.active.exists && !state.shuffle) return;
       state = await api.setDefault(); render(); toast('Big Picture will use Steam\'s default video', 'good');
     } else if (it.kind === 'dl') {
       const r = await api.addFromDownloads(it.v.file); state = r.state; render(r.added); toast(`Added "${it.v.name}" to your library`, 'good');
@@ -321,10 +350,10 @@ function primary() {
       const m = meta.get('web:' + it.v.id);
       if (!had && m && !is169(m)) await applyFormat(file, it.v.title, 'fill');   // not 16:9 → fill the screen so it isn't squished
       const v = state.library.find((x) => x.file === file);
-      if (v && isActive(v)) return;
+      if (v && isActive(v) && !state.shuffle) return;
       state = await api.setActive(file); render(); toast(`"${it.v.title}" will play when Big Picture starts`, 'good');
     } else {
-      if (isActive(it.v)) return;
+      if (isActive(it.v) && !state.shuffle) return;
       state = await api.setActive(it.v.file); render(); toast(`"${it.v.name}" will play when Big Picture starts`, 'good');
     }
   });
@@ -339,7 +368,8 @@ function secondary() {
 
 // ---------- format picker ----------
 const FORMAT_NAMES = { fill: 'Fill screen', fit: 'Show everything', original: 'Original' };
-const FORMATS = ['fill', 'fit', 'original'];
+const FORMATS = ['fill', 'fit', 'original', 'trim'];
+const NOPT = FORMATS.length;
 const picker = { open: false, idx: 0, item: null };
 
 function releaseFile(file) {
@@ -352,7 +382,7 @@ function releaseFile(file) {
 function pickerPreview() {
   const scr = $('screen');
   scr.classList.remove('pv-fill', 'pv-fit', 'pv-original');
-  scr.classList.add('pv-' + FORMATS[picker.idx]);
+  if (FORMATS[picker.idx] !== 'trim') scr.classList.add('pv-' + FORMATS[picker.idx]);
   document.querySelectorAll('.fmt').forEach((b, i) => b.classList.toggle('focus', i === picker.idx));
 }
 
@@ -383,6 +413,7 @@ function applyPicker() {
   const it = picker.item, mode = FORMATS[picker.idx];
   closePicker();
   if (!it) return;
+  if (mode === 'trim') return openTrim(it);
   if (mode === (it.v.format || 'original')) return toast(`Already using "${FORMAT_NAMES[mode]}"`);
   guard(() => applyFormat(it.v.file, it.v.name, mode));
 }
@@ -391,7 +422,7 @@ async function applyFormat(file, name, mode) {
   releaseFile(file);
   showModal(mode === 'original' ? 'Restoring original…' : `Making it "${FORMAT_NAMES[mode]}"…`, name, mode === 'original' ? '' : 'Checking the video…');
   try {
-    const r = await api.setFormat(file, mode);
+    const r = await api.setEdit(file, { format: mode });
     meta.delete(file);
     state = r.state;
     render(file);
@@ -405,6 +436,103 @@ document.querySelectorAll('.fmt').forEach((b, i) => {
   b.addEventListener('click', () => { picker.idx = i; pickerPreview(); applyPicker(); });
 });
 $('picker').addEventListener('click', (e) => { if (e.target === $('picker')) closePicker(); });
+
+// ---------- trim ----------
+const trim = { open: false, item: null, dur: 0, start: 0, end: 0, active: 'start' };
+const fmtT = (t) => t.toFixed(1) + 's';
+
+function openTrim(it) {
+  trim.open = true; trim.item = it; trim.active = 'start';
+  trim.start = (it.v.trim && it.v.trim.start) || 0;
+  trim.end = it.v.trim && it.v.trim.end != null ? it.v.trim.end : null;
+  trim.dur = 0;
+  const hv = $('heroVideo');
+  heroKey = 'trim'; hv.src = it.v.origUrl || it.v.url; hv.muted = muted; hv.loop = false;
+  hv.onloadedmetadata = () => {
+    trim.dur = hv.duration || 0;
+    if (trim.end == null || trim.end > trim.dur) trim.end = trim.dur;
+    hv.currentTime = trim.start; hv.play().catch(() => {});
+    drawTrim();
+  };
+  $('trimmer').classList.add('show');
+  drawTrim();
+}
+
+function closeTrim() {
+  trim.open = false;
+  const hv = $('heroVideo'); hv.onloadedmetadata = null; hv.loop = true;
+  $('trimmer').classList.remove('show');
+  heroKey = null; showHero();
+}
+
+function drawTrim() {
+  const d = trim.dur || 1;
+  const a = (trim.start / d) * 100, b = ((trim.end ?? d) / d) * 100;
+  $('hStart').style.left = a + '%'; $('hEnd').style.left = b + '%';
+  $('tlRange').style.left = a + '%'; $('tlRange').style.width = Math.max(0, b - a) + '%';
+  $('lStart').textContent = fmtT(trim.start); $('lEnd').textContent = fmtT(trim.end ?? d);
+  $('hStart').classList.toggle('on', trim.active === 'start'); $('hEnd').classList.toggle('on', trim.active === 'end');
+  $('tLen').textContent = fmtT(Math.max(0, (trim.end ?? d) - trim.start));
+  $('tTotal').textContent = trim.dur ? `Full video: ${fmtT(trim.dur)}` : 'Loading…';
+}
+
+function nudgeTrim(delta) {
+  if (!trim.dur) return;
+  const hv = $('heroVideo');
+  if (trim.active === 'start') { trim.start = Math.max(0, Math.min(trim.end - 0.5, +(trim.start + delta).toFixed(2))); hv.currentTime = trim.start; }
+  else { trim.end = Math.min(trim.dur, Math.max(trim.start + 0.5, +(trim.end + delta).toFixed(2))); hv.currentTime = Math.max(trim.start, trim.end - 1.5); }
+  drawTrim();
+}
+
+function resetTrim() { if (!trim.dur) return; trim.start = 0; trim.end = trim.dur; $('heroVideo').currentTime = 0; drawTrim(); }
+
+function saveTrim() {
+  const it = trim.item, start = trim.start, end = trim.end >= trim.dur - 0.05 ? null : trim.end;
+  closeTrim();
+  if (!it) return;
+  guard(async () => {
+    releaseFile(it.v.file);
+    showModal('Trimming…', it.v.name, 'Starting…');
+    try {
+      const r = await api.setEdit(it.v.file, { start, end });
+      meta.delete(it.v.file); state = r.state; render(it.v.file);
+      toast(end == null && start < 0.01 ? 'Back to the full length' : `Trimmed to ${fmtT((end ?? trim.dur) - start)}`, 'good');
+    } finally { hideModal(); }
+  });
+}
+
+// loop the picked part while trimming
+$('heroVideo').addEventListener('timeupdate', () => {
+  if (!trim.open || !trim.dur) return;
+  const hv = $('heroVideo');
+  if (hv.currentTime >= (trim.end ?? trim.dur) - 0.04 || hv.currentTime < trim.start - 0.25) { hv.currentTime = trim.start; hv.play().catch(() => {}); }
+  $('tlPlay').style.left = (hv.currentTime / trim.dur) * 100 + '%';
+});
+$('heroVideo').addEventListener('ended', () => { if (trim.open) { $('heroVideo').currentTime = trim.start; $('heroVideo').play().catch(() => {}); } });
+
+// mouse: drag handles or click the bar
+(() => {
+  const tl = $('tl');
+  let drag = null;
+  const at = (x) => { const r = tl.getBoundingClientRect(); return Math.max(0, Math.min(1, (x - r.left) / r.width)) * trim.dur; };
+  tl.addEventListener('pointerdown', (e) => {
+    if (!trim.dur) return;
+    const t = at(e.clientX);
+    drag = e.target.closest('.tl-h') ? e.target.closest('.tl-h').dataset.h : Math.abs(t - trim.start) < Math.abs(t - trim.end) ? 'start' : 'end';
+    trim.active = drag; tl.setPointerCapture(e.pointerId);
+    const cur = drag === 'start' ? trim.start : trim.end; nudgeTrim(t - cur);
+  });
+  tl.addEventListener('pointermove', (e) => { if (drag) { const t = at(e.clientX); nudgeTrim(t - (drag === 'start' ? trim.start : trim.end)); } });
+  tl.addEventListener('pointerup', () => { drag = null; });
+})();
+$('trimmer').addEventListener('click', (e) => { if (e.target === $('trimmer')) closeTrim(); });
+
+// ---------- Add to Steam ----------
+$('btnSteam').onclick = () => guard(async () => {
+  const r = await api.addToSteam();
+  state = r.state; render();
+  if (r.added) toast('Added to Steam with artwork — Steam is starting again', 'good');
+});
 
 function remove() {
   const it = items[focusIdx];
@@ -467,9 +595,20 @@ function move(dir) {
 document.addEventListener('keydown', (e) => {
   if ($('modal').classList.contains('show')) return;
   const k = e.key;
+  if (trim.open) {
+    const step = e.shiftKey ? 1 : 0.1;
+    if (k === 'ArrowLeft') nudgeTrim(-step);
+    else if (k === 'ArrowRight') nudgeTrim(step);
+    else if (k === 'ArrowUp' || k === 'ArrowDown' || k === 'Tab') { trim.active = trim.active === 'start' ? 'end' : 'start'; drawTrim(); }
+    else if (k === 'Enter' || k === ' ') saveTrim();
+    else if (k === 'Escape' || k === 'Backspace') closeTrim();
+    else if (k === 'x' || k === 'X' || k === 'r' || k === 'R') resetTrim();
+    else if (k === 'm' || k === 'M') setMuted(!muted);
+    e.preventDefault(); return;
+  }
   if (picker.open) {
-    if (k === 'ArrowLeft' || k === 'ArrowUp') { picker.idx = (picker.idx + 2) % 3; pickerPreview(); }
-    else if (k === 'ArrowRight' || k === 'ArrowDown') { picker.idx = (picker.idx + 1) % 3; pickerPreview(); }
+    if (k === 'ArrowLeft' || k === 'ArrowUp') { picker.idx = (picker.idx + NOPT - 1) % NOPT; pickerPreview(); }
+    else if (k === 'ArrowRight' || k === 'ArrowDown') { picker.idx = (picker.idx + 1) % NOPT; pickerPreview(); }
     else if (k === 'Enter' || k === ' ') applyPicker();
     else if (k === 'Escape' || k === 'Backspace') closePicker();
     e.preventDefault(); return;
@@ -527,21 +666,25 @@ function pollPads() {
     if (!p) continue;
     const b = (i) => p.buttons[i] && p.buttons[i].pressed;
     const press = (i, fn) => { const k = p.index + ':' + i; if (b(i) && !held[k]) { held[k] = true; if (!blocked) fn(); } else if (!b(i)) held[k] = false; };
-    press(0, () => { if (picker.open) applyPicker(); else if (document.activeElement === $('q')) { $('q').blur(); setFocus(0); } else primary(); });
-    press(1, () => { if (picker.open) closePicker(); else if (document.activeElement === $('q')) $('q').blur(); else api.quit(); });
-    press(2, () => { if (!picker.open) secondary(); });
+    press(0, () => { if (trim.open) saveTrim(); else if (picker.open) applyPicker(); else if (document.activeElement === $('q')) { $('q').blur(); setFocus(0); } else primary(); });
+    press(1, () => { if (trim.open) closeTrim(); else if (picker.open) closePicker(); else if (document.activeElement === $('q')) $('q').blur(); else api.quit(); });
+    press(2, () => { if (trim.open) resetTrim(); else if (!picker.open) secondary(); });
     press(3, () => setMuted(!muted));
-    press(4, () => { if (!picker.open) switchMode('library'); });   // LB
-    press(5, () => { if (!picker.open) switchMode('browse'); });    // RB
+    press(4, () => { if (trim.open) { trim.active = 'start'; drawTrim(); } else if (!picker.open) switchMode('library'); });   // LB
+    press(5, () => { if (trim.open) { trim.active = 'end'; drawTrim(); } else if (!picker.open) switchMode('browse'); });    // RB
     press(8, () => api.toggleFullscreen());  // View
-    press(9, () => { if (mode === 'browse') $('q').focus(); else importVideos(); }); // Menu
+    press(9, () => { if (trim.open || picker.open) return; if (mode === 'browse') $('q').focus(); else importVideos(); }); // Menu
     const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
     if (b(14) || ax < -0.55) dir = 'left';
     else if (b(15) || ax > 0.55) dir = 'right';
     else if (b(12) || ay < -0.55) dir = 'up';
     else if (b(13) || ay > 0.55) dir = 'down';
   }
-  const nav = (d) => { if (picker.open) { picker.idx = (picker.idx + (d === 'left' || d === 'up' ? 2 : 1)) % 3; pickerPreview(); } else move(d); };
+  const nav = (d) => {
+    if (trim.open) { if (d === 'left') nudgeTrim(-0.2); else if (d === 'right') nudgeTrim(0.2); else { trim.active = trim.active === 'start' ? 'end' : 'start'; drawTrim(); } }
+    else if (picker.open) { picker.idx = (picker.idx + (d === 'left' || d === 'up' ? NOPT - 1 : 1)) % NOPT; pickerPreview(); }
+    else move(d);
+  };
   if (dir && !blocked && document.activeElement !== $('q')) {
     if (dir !== pollPads.lastDir) { nav(dir); lastMove = now; moveDelay = 380; }
     else if (now - lastMove > moveDelay) { nav(dir); lastMove = now; moveDelay = 140; }
