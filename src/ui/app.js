@@ -1,0 +1,534 @@
+// Boot Videos — renderer
+const $ = (id) => document.getElementById(id);
+const api = window.bv;
+
+let state = null;
+let mode = 'library';
+let items = [];          // focusable cards: {kind:'default'|'lib'|'dl'|'web', v, el}
+let focusIdx = 0;
+const lastFocus = { library: null, browse: null };
+let muted = true;
+let busy = false;
+const meta = new Map();  // file/url -> {w,h,dur}
+
+const browse = { posts: null, list: [], shown: 0, q: '', sort: 'downloads', dev: 'all', loading: false, error: null, time: 0 };
+const PAGE = 48;
+
+// ---------- helpers ----------
+const fmtDur = (s) => (!s || !isFinite(s) ? '' : s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`);
+const fmtSize = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB');
+const fmtNum = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + 'k' : String(n));
+const is169 = (m) => m && m.w && Math.abs(m.w / m.h - 16 / 9) < 0.02;
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const keyOf = (it) => (it ? (it.kind === 'web' ? 'web:' + it.v.id : it.v ? it.v.file : it.kind) : null);
+const isTV = (p) => (p.devices || []).includes('steam_machine');
+
+function toast(msg, kind = '') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind;
+  t.innerHTML = `<span class="ic">${kind === 'bad' ? '!' : kind === 'good' ? '✓' : 'i'}</span><span>${esc(msg)}</span>`;
+  $('toasts').appendChild(t);
+  setTimeout(() => { t.style.transition = 'opacity .4s'; t.style.opacity = 0; setTimeout(() => t.remove(), 400); }, 3800);
+}
+const isActive = (v) => state.active.exists && state.active.file === v.file;
+const libFileFor = (post) => state.downloaded && state.downloaded[post.id];
+const libItemFor = (post) => { const f = libFileFor(post); return f && state.library.find((v) => v.file === f); };
+
+// ---------- cards ----------
+function cardHTML(kind, v) {
+  if (kind === 'default') {
+    const live = !state.active.exists;
+    return `<div class="thumb"><div class="default-thumb"><div class="steam-tile"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg></div></div>
+      ${live ? '<span class="badge live">At startup</span>' : ''}</div>
+      <div class="card-body"><div class="card-title">Steam default</div><div class="card-sub">No custom video</div></div>`;
+  }
+  if (kind === 'web') {
+    const have = libItemFor(v);
+    const live = have && isActive(have);
+    return `<div class="thumb"><img src="${esc(v.thumb)}" loading="lazy" alt="" onerror="this.style.opacity=0">
+        ${live ? '<span class="badge live">At startup</span>' : have ? '<span class="badge have">In library</span>' : ''}
+        ${isTV(v) ? '<span class="badge tv">TV</span>' : ''}
+        <span class="dur">${fmtDur(v.dur)}</span></div>
+      <div class="card-body"><div class="card-title" title="${esc(v.title)}">${esc(v.title)}</div>
+        <div class="card-sub stats"><span>⬇ ${fmtNum(v.downloads)}</span><span>♥ ${fmtNum(v.likes)}</span><span>${esc(v.author || '')}</span></div></div>`;
+  }
+  const m = meta.get(v.file);
+  const live = kind === 'lib' && isActive(v);
+  const warn = m && !is169(m);
+  return `<div class="thumb"><video src="${v.url}" preload="metadata" muted></video>
+      ${live ? '<span class="badge live">At startup</span>' : kind === 'dl' ? '<span class="badge new">New</span>' : ''}
+      ${warn ? '<span class="badge warn">Not 16:9</span>' : ''}
+      <span class="dur">${m ? fmtDur(m.dur) : ''}</span></div>
+    <div class="card-body"><div class="card-title" title="${esc(v.name)}">${esc(v.name)}</div>
+      <div class="card-sub">${m ? `${m.w}×${m.h} · ` : ''}${fmtSize(v.size)}</div></div>`;
+}
+
+function makeCard(grid, kind, v) {
+  const el = document.createElement('button');
+  el.className = 'card';
+  el.innerHTML = cardHTML(kind, v);
+  const idx = items.length;
+  items.push({ kind, v, el });
+  el.addEventListener('click', () => setFocus(idx, false));
+  el.addEventListener('dblclick', () => primary());
+  const vid = el.querySelector('video');
+  if (vid) vid.addEventListener('loadedmetadata', () => {
+    try { vid.currentTime = Math.min(1.5, (vid.duration || 3) / 3); } catch {}
+    if (!meta.has(v.file)) { meta.set(v.file, { w: vid.videoWidth, h: vid.videoHeight, dur: vid.duration }); refreshCard(idx); if (idx === focusIdx) showHero(); }
+  }, { once: true });
+  grid.appendChild(el);
+}
+
+function refreshCard(idx) {
+  const it = items[idx];
+  if (!it || it.kind === 'web') return;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = cardHTML(it.kind, it.v);
+  it.el.querySelector('.card-body').replaceWith(tmp.querySelector('.card-body'));
+  it.el.querySelectorAll('.thumb .badge, .thumb .dur').forEach((n) => n.remove());
+  tmp.querySelectorAll('.thumb .badge, .thumb .dur').forEach((n) => it.el.querySelector('.thumb').appendChild(n));
+}
+
+// ---------- rendering ----------
+function render(keepKey) {
+  document.body.dataset.mode = mode;
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.mode === mode));
+  const prev = keepKey !== undefined ? keepKey : keyOf(items[focusIdx]);
+  items = [];
+  $('libGrid').innerHTML = ''; $('dlGrid').innerHTML = ''; $('webGrid').innerHTML = '';
+
+  if (mode === 'library') {
+    makeCard($('libGrid'), 'default');
+    state.library.forEach((v) => makeCard($('libGrid'), 'lib', v));
+    state.downloads.forEach((v) => makeCard($('dlGrid'), 'dl', v));
+    $('libCount').textContent = `${state.library.length} video${state.library.length === 1 ? '' : 's'}`;
+    $('dlCount').textContent = state.downloads.length ? `${state.downloads.length} found in ${state.downloadsDir}` : '';
+    $('dlShelf').style.display = state.downloads.length ? '' : 'none';
+  } else {
+    renderBrowseGrid();
+  }
+
+  const activeV = state.library.find(isActive);
+  $('nowName').textContent = !state.active.exists ? 'Steam default' : activeV ? activeV.name : 'A custom video (not in library)';
+
+  let i = items.findIndex((it) => keyOf(it) === prev);
+  if (i < 0 && mode === 'library') i = Math.max(0, items.findIndex((it) => it.v && isActive(it.v)));
+  setFocus(Math.max(0, i), false);
+}
+
+function applyBrowseFilter() {
+  const q = browse.q.trim().toLowerCase();
+  const words = q.split(/\s+/).filter(Boolean);
+  let list = browse.posts || [];
+  if (browse.dev === 'tv') list = list.filter(isTV);
+  if (words.length) list = list.filter((p) => { const hay = (p.title + ' ' + (p.author || '') + ' ' + p.content).toLowerCase(); return words.every((w) => hay.includes(w)); });
+  const by = browse.sort === 'likes' ? (a, b) => b.likes - a.likes : browse.sort === 'new' ? (a, b) => (b.created || '').localeCompare(a.created || '') : (a, b) => b.downloads - a.downloads;
+  browse.list = [...list].sort(by);
+  browse.shown = PAGE;
+}
+
+function renderBrowseGrid() {
+  const grid = $('webGrid');
+  if (browse.loading && !browse.posts) {
+    grid.innerHTML = '<div class="loading-note"><div class="spinner"></div>Loading videos from steamdeckrepo.com…</div>';
+    $('browseCount').textContent = ''; $('browseMore').textContent = '';
+    return;
+  }
+  if (browse.error && !browse.posts) {
+    grid.innerHTML = `<div class="loading-note">⚠ ${esc(browse.error)}</div>`;
+    return;
+  }
+  const show = browse.list.slice(0, browse.shown);
+  show.forEach((p) => makeCard(grid, 'web', p));
+  $('browseTitle').textContent = browse.q ? `Results for “${browse.q}”` : browse.sort === 'new' ? 'Newest uploads' : browse.sort === 'likes' ? 'Most liked' : 'Most popular';
+  $('browseCount').textContent = `${browse.list.length.toLocaleString()} video${browse.list.length === 1 ? '' : 's'}`;
+  $('browseMore').textContent = browse.list.length > browse.shown ? 'Keep going down to load more' : browse.list.length ? 'That\'s everything' : 'Nothing found — try another word';
+}
+
+function appendBrowse() {
+  if (mode !== 'browse' || browse.shown >= browse.list.length) return;
+  const start = browse.shown;
+  browse.shown += PAGE;
+  browse.list.slice(start, browse.shown).forEach((p) => makeCard($('webGrid'), 'web', p));
+  $('browseMore').textContent = browse.list.length > browse.shown ? 'Keep going down to load more' : 'That\'s everything';
+}
+
+async function loadBrowse(force = false) {
+  if (browse.loading) return;
+  browse.loading = true; browse.error = null;
+  if (mode === 'browse') render();
+  try {
+    const r = await api.browseList(force);
+    browse.posts = r.posts; browse.time = r.time;
+    if (r.warning) toast(r.warning);
+    if (force && !r.cached) toast(`Updated — ${r.posts.length.toLocaleString()} videos`, 'good');
+    applyBrowseFilter();
+  } catch (e) { browse.error = String(e.message || e); }
+  browse.loading = false;
+  if (mode === 'browse') render(null);
+}
+
+// ---------- hero ----------
+let heroKey = null;
+function playHero(key, src) {
+  const hv = $('heroVideo');
+  if (heroKey === key) return;
+  heroKey = key;
+  hv.src = src; hv.muted = muted; hv.play().catch(() => {});
+}
+
+function showHero() {
+  const it = items[focusIdx];
+  const screen = $('screen'), hv = $('heroVideo');
+  const chips = [];
+  let desc = '', kicker = '', title = '', btns = [];
+
+  if (!it) {
+    screen.classList.add('empty'); hv.pause(); heroKey = null;
+    $('kicker').textContent = mode === 'browse' ? 'Browse' : ''; $('title').textContent = mode === 'browse' ? 'steamdeckrepo.com' : '';
+    $('chips').innerHTML = ''; $('desc').textContent = mode === 'browse' ? 'Thousands of fan-made boot videos. Search for a game, show or console.' : ''; $('actions').innerHTML = '';
+    return;
+  }
+
+  if (it.kind === 'default') {
+    screen.classList.add('empty');
+    hv.pause(); hv.removeAttribute('src'); hv.load(); heroKey = null;
+    kicker = 'Built in'; title = 'Steam default';
+    desc = 'Removes your custom video, so Big Picture plays Steam\'s own startup movie — or the one picked under Settings → Customization.';
+    if (!state.active.exists) chips.push('<span class="chip live">At startup</span>');
+    btns.push(!state.active.exists ? '<button class="btn done" disabled>✓ In use</button>' : '<button class="btn primary" data-act="primary"><i class="g a">A</i>Use Steam default</button>');
+  } else if (it.kind === 'web') {
+    const p = it.v;
+    screen.classList.remove('empty');
+    playHero('web:' + p.id, p.video);
+    const m = meta.get('web:' + p.id);
+    const have = libItemFor(p);
+    kicker = 'steamdeckrepo.com · by ' + (p.author || 'unknown');
+    title = p.title;
+    if (have && isActive(have)) chips.push('<span class="chip live">At startup</span>');
+    else if (have) chips.push('<span class="chip good">In your library</span>');
+    if (m) chips.push(`<span class="chip">${m.w}×${m.h}</span>`);
+    chips.push(`<span class="chip">${fmtDur(p.dur || (m && m.dur))}</span>`);
+    if (m) chips.push(is169(m) ? '<span class="chip good">16:9 · fills Steam\'s box</span>' : '<span class="chip warn">Not 16:9 · can fix after download</span>');
+    else if (isTV(p)) chips.push('<span class="chip good">Made for TV (16:9)</span>');
+    chips.push(`<span class="chip">⬇ ${fmtNum(p.downloads)}</span>`, `<span class="chip">♥ ${fmtNum(p.likes)}</span>`);
+    desc = (p.content || '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 220) || 'A fan-made boot video from steamdeckrepo.com.';
+    if (have) {
+      btns.push(isActive(have) ? '<button class="btn done" disabled>✓ At startup</button>' : '<button class="btn primary" data-act="primary"><i class="g a">A</i>Set as startup video</button>');
+    } else {
+      btns.push('<button class="btn primary" data-act="primary"><i class="g a">A</i>Download & use at startup</button>',
+        '<button class="btn" data-act="save"><i class="g x">X</i>Just download</button>');
+    }
+    btns.push('<button class="btn" data-act="page">Open page</button>');
+  } else {
+    screen.classList.remove('empty');
+    playHero(it.v.file, it.v.url);
+    const m = meta.get(it.v.file);
+    title = it.v.name;
+    kicker = it.kind === 'dl' ? 'New in Downloads' : 'Library';
+    if (it.kind === 'lib' && isActive(it.v)) chips.push('<span class="chip live">At startup</span>');
+    if (m) {
+      chips.push(`<span class="chip">${m.w}×${m.h}</span>`, `<span class="chip">${fmtDur(m.dur)}</span>`);
+      chips.push(is169(m) ? '<span class="chip good">16:9 · fills Steam\'s box</span>' : '<span class="chip warn">Not 16:9 · will look squished</span>');
+      if (m.dur > 30) chips.push('<span class="chip warn">Long for a startup video</span>');
+    }
+    chips.push(`<span class="chip">${fmtSize(it.v.size)}</span>`);
+    if (it.kind === 'dl') {
+      desc = 'Found in your Downloads. Add it to your library to use it.';
+      btns.push('<button class="btn primary" data-act="primary"><i class="g a">A</i>Add to library</button>', '<button class="btn" data-act="dismiss">Hide</button>');
+    } else {
+      desc = m && !is169(m)
+        ? 'Steam stretches startup videos to 16:9, so this one will look squished. "Fit to screen" makes a 16:9 copy with no black bars.'
+        : 'The preview shows it the way Steam does. Got black bars at the top and bottom? "Fit to screen" crops them off.';
+      btns.push(isActive(it.v) ? '<button class="btn done" disabled>✓ At startup</button>' : '<button class="btn primary" data-act="primary"><i class="g a">A</i>Set as startup video</button>');
+      btns.push('<button class="btn" data-act="fit"><i class="g x">X</i>Fit to screen</button>', '<button class="btn danger" data-act="remove">Remove</button>');
+    }
+  }
+  $('kicker').textContent = kicker;
+  $('title').textContent = title;
+  $('chips').innerHTML = chips.join('');
+  $('desc').textContent = desc;
+  $('actions').innerHTML = btns.join('');
+  $('actions').querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => {
+    const a = b.dataset.act;
+    if (a === 'primary') primary(); else if (a === 'fit' || a === 'save') secondary(); else if (a === 'remove') remove(); else if (a === 'dismiss') dismiss();
+    else if (a === 'page') api.openExternal(it.v.url);
+  }));
+
+  const webHave = it.kind === 'web' && libItemFor(it.v);
+  $('hintA').textContent = it.kind === 'dl' ? 'Add to library' : it.kind === 'default' ? 'Use Steam default' : it.kind === 'web' && !webHave ? 'Download & use' : 'Set as startup';
+  $('hintX').textContent = it.kind === 'web' ? 'Just download' : 'Fit to screen';
+  $('hintXWrap').style.display = it.kind === 'lib' || (it.kind === 'web' && !webHave) ? '' : 'none';
+}
+
+$('heroVideo').addEventListener('loadedmetadata', () => {
+  const hv = $('heroVideo');
+  if (heroKey && heroKey.startsWith('web:') && !meta.has(heroKey)) { meta.set(heroKey, { w: hv.videoWidth, h: hv.videoHeight, dur: hv.duration }); showHero(); }
+});
+
+function setFocus(i, scroll = true) {
+  if (!items.length) { focusIdx = 0; showHero(); return; }
+  focusIdx = Math.max(0, Math.min(items.length - 1, i));
+  items.forEach((it, j) => it.el.classList.toggle('focus', j === focusIdx));
+  if (scroll) items[focusIdx].el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (mode === 'browse' && focusIdx > items.length - 10) appendBrowse();
+  showHero();
+}
+
+function switchMode(m) {
+  if (m === mode) return;
+  lastFocus[mode] = keyOf(items[focusIdx]);
+  mode = m;
+  $('shelves').scrollTop = 0;
+  if (mode === 'browse' && !browse.posts && !browse.loading) loadBrowse();
+  render(lastFocus[mode]);
+}
+
+// ---------- actions ----------
+async function guard(fn) {
+  if (busy) return;
+  busy = true;
+  try { await fn(); } catch (e) { toast(String(e.message || e).split('\n')[0].slice(0, 180), 'bad'); }
+  busy = false;
+}
+
+function showModal(t, text, sub = '') {
+  $('modalTitle').textContent = t; $('modalText').textContent = text;
+  $('modalBar').style.width = '0%'; $('modalPct').textContent = sub;
+  $('modal').classList.add('show');
+}
+const hideModal = () => $('modal').classList.remove('show');
+
+async function downloadPost(p) {
+  showModal('Downloading…', p.title, 'Starting…');
+  try { const r = await api.browseDownload(p); state = r.state; return r.file; } finally { hideModal(); }
+}
+
+function primary() {
+  const it = items[focusIdx];
+  if (!it) return;
+  guard(async () => {
+    if (it.kind === 'default') {
+      if (!state.active.exists) return;
+      state = await api.setDefault(); render(); toast('Big Picture will use Steam\'s default video', 'good');
+    } else if (it.kind === 'dl') {
+      const r = await api.addFromDownloads(it.v.file); state = r.state; render(r.added); toast(`Added "${it.v.name}" to your library`, 'good');
+    } else if (it.kind === 'web') {
+      const had = libFileFor(it.v);
+      let file = had || await downloadPost(it.v);
+      const m = meta.get('web:' + it.v.id);
+      if (!had && m && !is169(m)) {          // not 16:9 → make a fitted copy so it isn't squished
+        const r = await runFit(file, it.v.title);
+        file = r.out;
+      }
+      const v = state.library.find((x) => x.file === file);
+      if (v && isActive(v)) return;
+      state = await api.setActive(file); render(); toast(`"${it.v.title}" will play when Big Picture starts`, 'good');
+    } else {
+      if (isActive(it.v)) return;
+      state = await api.setActive(it.v.file); render(); toast(`"${it.v.name}" will play when Big Picture starts`, 'good');
+    }
+  });
+}
+
+function secondary() {
+  const it = items[focusIdx];
+  if (!it) return;
+  if (it.kind === 'lib') return guard(() => runFit(it.v.file, it.v.name));
+  if (it.kind === 'web' && !libFileFor(it.v)) return guard(async () => { await downloadPost(it.v); render(); toast(`Saved "${it.v.title}" to your library`, 'good'); });
+}
+
+async function runFit(file, name) {
+  showModal('Fitting to screen…', name, 'Checking for black bars…');
+  try {
+    const r = await api.fit(file);
+    state = r.state;
+    if (mode === 'library') render(r.out); else render();
+    toast(`Made a 16:9 copy (${r.info.to}${r.info.barsRemoved ? ', black bars removed' : ''})`, 'good');
+    return r;
+  } finally { hideModal(); }
+}
+
+function remove() {
+  const it = items[focusIdx];
+  if (!it || it.kind !== 'lib') return;
+  if (!confirm(`Move "${it.v.name}" to the Recycle Bin?`)) return;
+  guard(async () => { state = await api.remove(it.v.file); render(); toast('Moved to the Recycle Bin'); });
+}
+
+function dismiss() {
+  const it = items[focusIdx];
+  if (!it || it.kind !== 'dl') return;
+  guard(async () => { state = await api.dismissDownload(it.v.file); render(); });
+}
+
+function importVideos() {
+  guard(async () => {
+    const r = await api.importDialog();
+    state = r.state;
+    if (mode !== 'library') { mode = 'library'; }
+    render(r.added[0]);
+    if (r.added.length) toast(`Added ${r.added.length} video${r.added.length > 1 ? 's' : ''}`, 'good');
+    for (const f of r.toConvert) await runFit(f, f.split(/[\\/]/).pop());
+  });
+}
+
+function setMuted(m) {
+  muted = m;
+  $('heroVideo').muted = m;
+  document.body.classList.toggle('muted', m);
+  api.setMuted(m);
+}
+
+// ---------- spatial navigation ----------
+function move(dir) {
+  if (!items.length) { if (dir === 'down' && mode === 'browse') $('q').blur(); return; }
+  const cur = items[focusIdx].el.getBoundingClientRect();
+  const cx = cur.left + cur.width / 2, cy = cur.top + cur.height / 2;
+  let best = -1, bestScore = Infinity;
+  items.forEach((it, i) => {
+    if (i === focusIdx) return;
+    const r = it.el.getBoundingClientRect();
+    const dx = r.left + r.width / 2 - cx, dy = r.top + r.height / 2 - cy;
+    let main, cross;
+    if (dir === 'left') { if (dx > -5) return; main = -dx; cross = Math.abs(dy); }
+    if (dir === 'right') { if (dx < 5) return; main = dx; cross = Math.abs(dy); }
+    if (dir === 'up') { if (dy > -5) return; main = -dy; cross = Math.abs(dx); }
+    if (dir === 'down') { if (dy < 5) return; main = dy; cross = Math.abs(dx); }
+    const score = main + cross * 3;
+    if (score < bestScore) { bestScore = score; best = i; }
+  });
+  if (best >= 0) setFocus(best);
+  else if (dir === 'up' && mode === 'browse') { $('shelves').scrollTo({ top: 0, behavior: 'smooth' }); }
+}
+
+// ---------- keyboard ----------
+document.addEventListener('keydown', (e) => {
+  if ($('modal').classList.contains('show')) return;
+  const k = e.key;
+  if (e.target === $('q')) {
+    if (k === 'Escape') { if ($('q').value) { $('q').value = ''; onSearch(); } else $('q').blur(); e.preventDefault(); }
+    else if (k === 'Enter' || k === 'ArrowDown') { $('q').blur(); setFocus(0); e.preventDefault(); }
+    return;
+  }
+  if (k === 'ArrowLeft') move('left');
+  else if (k === 'ArrowRight') move('right');
+  else if (k === 'ArrowUp') move('up');
+  else if (k === 'ArrowDown') move('down');
+  else if (k === 'Enter' || k === ' ') primary();
+  else if (k === 'f' || k === 'F' || k === 'x' || k === 'X') secondary();
+  else if (k === 'm' || k === 'M') setMuted(!muted);
+  else if (k === 'Delete') remove();
+  else if (k === 'Tab') switchMode(mode === 'library' ? 'browse' : 'library');
+  else if (k === '/' || (k === 'f' && e.ctrlKey)) { switchMode('browse'); $('q').focus(); }
+  else if (k === 'Escape') api.quit();
+  else if (k === 'o' && e.ctrlKey) importVideos();
+  else if (mode === 'browse' && k.length === 1 && /[\w\d]/.test(k) && !e.ctrlKey && !e.altKey) { $('q').focus(); return; }
+  else return;
+  e.preventDefault();
+});
+
+let searchTimer = null;
+function onSearch() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { browse.q = $('q').value; applyBrowseFilter(); $('shelves').scrollTop = 0; render(null); }, 220);
+}
+$('q').addEventListener('input', onSearch);
+document.querySelectorAll('#sortSeg button').forEach((b) => b.onclick = () => {
+  browse.sort = b.dataset.sort; document.querySelectorAll('#sortSeg button').forEach((x) => x.classList.toggle('on', x === b)); applyBrowseFilter(); render(null);
+});
+document.querySelectorAll('#devSeg button').forEach((b) => b.onclick = () => {
+  browse.dev = b.dataset.dev; document.querySelectorAll('#devSeg button').forEach((x) => x.classList.toggle('on', x === b)); applyBrowseFilter(); render(null);
+});
+$('btnRefresh').onclick = () => loadBrowse(true);
+document.querySelectorAll('.tab').forEach((t) => t.onclick = () => switchMode(t.dataset.mode));
+$('shelves').addEventListener('scroll', () => {
+  const s = $('shelves');
+  if (mode === 'browse' && s.scrollTop + s.clientHeight > s.scrollHeight - 600) appendBrowse();
+});
+
+// ---------- gamepad ----------
+const held = {};
+let lastMove = 0, moveDelay = 380;
+function pollPads() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  const now = performance.now();
+  const blocked = $('modal').classList.contains('show');
+  let dir = null;
+  for (const p of pads) {
+    if (!p) continue;
+    const b = (i) => p.buttons[i] && p.buttons[i].pressed;
+    const press = (i, fn) => { const k = p.index + ':' + i; if (b(i) && !held[k]) { held[k] = true; if (!blocked) fn(); } else if (!b(i)) held[k] = false; };
+    press(0, () => { if (document.activeElement === $('q')) { $('q').blur(); setFocus(0); } else primary(); });
+    press(1, () => { if (document.activeElement === $('q')) $('q').blur(); else api.quit(); });
+    press(2, secondary);
+    press(3, () => setMuted(!muted));
+    press(4, () => switchMode('library'));   // LB
+    press(5, () => switchMode('browse'));    // RB
+    press(8, () => api.toggleFullscreen());  // View
+    press(9, () => { if (mode === 'browse') $('q').focus(); else importVideos(); }); // Menu
+    const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
+    if (b(14) || ax < -0.55) dir = 'left';
+    else if (b(15) || ax > 0.55) dir = 'right';
+    else if (b(12) || ay < -0.55) dir = 'up';
+    else if (b(13) || ay > 0.55) dir = 'down';
+  }
+  if (dir && !blocked && document.activeElement !== $('q')) {
+    if (dir !== pollPads.lastDir) { move(dir); lastMove = now; moveDelay = 380; }
+    else if (now - lastMove > moveDelay) { move(dir); lastMove = now; moveDelay = 140; }
+  }
+  pollPads.lastDir = dir;
+  requestAnimationFrame(pollPads);
+}
+
+// ---------- ambient background + playhead ----------
+const amb = $('ambient').getContext('2d');
+setInterval(() => {
+  const hv = $('heroVideo');
+  if (hv.readyState >= 2 && !$('screen').classList.contains('empty')) {
+    try { amb.drawImage(hv, 0, 0, 48, 27); } catch {}
+    $('playhead').style.width = (hv.duration ? (hv.currentTime / hv.duration) * 100 : 0) + '%';
+  } else {
+    const g = amb.createLinearGradient(0, 0, 48, 27);
+    g.addColorStop(0, '#1d3b6e'); g.addColorStop(1, '#3a2670');
+    amb.fillStyle = g; amb.fillRect(0, 0, 48, 27);
+    $('playhead').style.width = '0%';
+  }
+}, 120);
+
+// ---------- wire up ----------
+$('btnAdd').onclick = importVideos;
+$('btnFolder').onclick = () => api.openFolder();
+$('btnFull').onclick = () => api.toggleFullscreen();
+$('btnQuit').onclick = () => api.quit();
+$('btnSound').onclick = () => setMuted(!muted);
+api.onProgress((p) => { const pc = Math.round(p * 100); $('modalBar').style.width = pc + '%'; $('modalPct').textContent = pc + '%'; });
+window.addEventListener('focus', async () => {
+  if (busy || mode !== 'library') return;
+  const s = await api.state();
+  if (JSON.stringify(s.downloads.map((d) => d.file)) !== JSON.stringify(state.downloads.map((d) => d.file)) || s.library.length !== state.library.length) { state = s; render(); }
+});
+
+// ---------- updates ----------
+const pill = $('updatePill');
+let manualCheck = false;
+api.onUpdate((u) => {
+  if (u.state === 'downloading') { pill.hidden = false; pill.classList.remove('ready'); pill.textContent = `Downloading update ${u.version}…`; }
+  else if (u.state === 'progress') { pill.hidden = false; pill.textContent = `Downloading update… ${Math.round(u.percent)}%`; }
+  else if (u.state === 'ready') { pill.hidden = false; pill.classList.add('ready'); pill.textContent = `Update ${u.version} ready — Restart`; toast(`Version ${u.version} is ready. Click the green button to restart.`, 'good'); }
+  else if (u.state === 'error' && manualCheck) { toast('Could not check for updates: ' + u.message, 'bad'); }
+  else if (u.state === 'none' && manualCheck) { toast('You have the newest version', 'good'); }
+  if (u.state === 'none' || u.state === 'error') manualCheck = false;
+});
+pill.onclick = () => { if (pill.classList.contains('ready')) api.installUpdate(); };
+$('ver').onclick = () => { manualCheck = true; api.checkUpdate(); toast('Checking for updates…'); };
+
+(async () => {
+  api.version().then((v) => { $('ver').textContent = '· v' + v; $('ver').title = 'Click to check for updates'; $('ver').style.cursor = 'pointer'; });
+  state = await api.state();
+  muted = state.muted;
+  document.body.classList.toggle('muted', muted);
+  render();
+  requestAnimationFrame(pollPads);
+  loadBrowse(); // warm the browse list in the background
+})();
